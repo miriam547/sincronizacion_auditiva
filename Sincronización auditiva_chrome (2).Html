@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>Práctica de Sincronización Rítmica</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; line-height: 1.35; }
+    h2 { margin-bottom: 8px; }
+    fieldset { margin-bottom: 14px; }
+    label { margin-right: 10px; }
+    #panels { display: grid; gap: 28px; grid-template-columns: 1fr; max-width: 1100px; }
+    .panel { border: 1px solid #ddd; padding: 12px; border-radius: 8px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .zoom-controls { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .zoom-controls input { width: 90px; }
+    .hint { color:#555; font-size: 0.95em; }
+    .badge { background:#eee; padding:2px 6px; border-radius:6px; }
+    .muted { color:#666; }
+    button { cursor: pointer; }
+    canvas { max-height: 420px; }
+    .pill { background:#f5f5f5; padding:2px 8px; border-radius: 999px; }
+    .actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:8px; }
+  </style>
+</head>
+<body>
+  <h2>Práctica de Sincronización Rítmica</h2>
+  <p class="hint">
+    Pulsa la <b>barra espaciadora</b> al ritmo del <b>beep</b>. La sincronía se calcula como
+    <i>tap time − beep time</i> respecto al <b>beep más cercano</b> (negativo = anticipación, positivo = retraso).
+  </p>
+
+  <fieldset class="panel">
+    <legend>Parámetros</legend>
+    <div class="row">
+      <label>Intervalo objetivo (ms):
+        <input type="number" id="interval" value="1000" min="50" step="1">
+      </label>
+      <span class="muted">⇢</span>
+      <span>Frecuencia objetivo:
+        <span class="badge" id="freqHz">1.00 Hz</span> •
+        <span class="badge" id="freqBpm">60.0 BPM</span>
+      </span>
+      <label style="margin-left:16px;">Duración prueba (s):
+        <input type="number" id="duration" value="20" min="1" step="1">
+      </label>
+    </div>
+    <div class="row" style="margin-top:8px;">
+      <button id="startBtn">Iniciar prueba</button>
+      <span id="liveStatus" class="muted"></span>
+    </div>
+  </fieldset>
+
+  <fieldset class="panel">
+    <legend>Exclusiones para el análisis</legend>
+    <div class="row">
+      <span class="pill">Se excluyen <b>automáticamente</b> los 3 primeros golpeos</span>
+      <label style="margin-left:12px;">Excluir golpeos (índices, 1=primer tap bruto):
+        <input type="text" id="excludeInput" placeholder="e.g., 4, 7, 12">
+      </label>
+      <button id="applyExclusions">Aplicar exclusiones</button>
+      <button id="clearExclusions">Limpiar</button>
+      <span class="hint">Los índices se refieren al orden de registro <i>bruto</i> (antes de excluir).</span>
+    </div>
+  </fieldset>
+
+  <div id="panels">
+    <div class="panel">
+      <h3 style="margin-top:0;">Resultados</h3>
+      <div id="results" class="hint">Aparecerán al finalizar.</div>
+      <div class="actions">
+        <button id="exportSummaryBtn" disabled>Descargar CSV (resumen)</button>
+        <button id="exportDetailBtn" disabled>Descargar CSV (detallado)</button>
+      </div>
+    </div>
+
+    <!-- Gráfica 1: Intervalos -->
+    <div class="panel">
+      <h3>Gráfica 1 · Intervalo entre pulsaciones</h3>
+      <canvas id="intervalChart"></canvas>
+      <div class="zoom-controls">
+        <button id="resetZoomBtn2">Restaurar Zoom</button>
+        <label>X min <input type="number" id="xmin2"></label>
+        <label>X max <input type="number" id="xmax2"></label>
+        <label>Y min <input type="number" id="ymin2"></label>
+        <label>Y max <input type="number" id="ymax2"></label>
+        <button id="setAxesBtn2">Aplicar ejes</button>
+      </div>
+      <div class="hint">X: # de intervalo (solo entre taps <b>consecutivos en crudo</b> tras filtros). Y: intervalo (ms). Línea discontinua = objetivo.</div>
+    </div>
+
+    <!-- Gráfica 2: Línea temporal -->
+    <div class="panel">
+      <h3>Gráfica 2 · Línea temporal (beeps y taps)</h3>
+      <canvas id="timelineChart"></canvas>
+      <div class="zoom-controls">
+        <button id="resetZoomBtn3">Restaurar Zoom</button>
+        <label>X min <input type="number" id="xmin3"></label>
+        <label>X max <input type="number" id="xmax3"></label>
+        <label>Y min <input type="number" id="ymin3" placeholder="-1"></label>
+        <label>Y max <input type="number" id="ymax3" placeholder="1"></label>
+        <button id="setAxesBtn3">Aplicar ejes</button>
+      </div>
+      <div class="hint">X: tiempo de la prueba (ms). Y: sin significado; puntos de <b>beep</b> y <b>tap</b> en la misma línea (y≈0).</div>
+    </div>
+
+    <!-- Gráfica 3: Sincronía -->
+    <div class="panel">
+      <h3>Gráfica 3 · Sincronía (tap time − beep time, cero centrado)</h3>
+      <canvas id="syncChart"></canvas>
+      <div class="zoom-controls">
+        <button id="resetZoomBtn">Restaurar Zoom</button>
+        <label>X min <input type="number" id="xmin"></label>
+        <label>X max <input type="number" id="xmax"></label>
+        <label>Y min <input type="number" id="ymin"></label>
+        <label>Y max <input type="number" id="ymax"></label>
+        <button id="setAxesBtn">Aplicar ejes</button>
+      </div>
+      <div class="hint">X: número de beep (del más cercano). Y: Δ (ms). Azul=beep (0), Morado=taps.</div>
+    </div>
+  </div>
+
+  <script>
+    // --- Estado global ---
+    let audioCtx;
+    let startTime = null;
+    let beepTimes = [];               // ms teóricos 0, T, 2T...
+    let pressTimes = [];              // {t: ms relativo, rawIndex: 1-based}
+    let syncChartInstance, intervalChartInstance, timelineChartInstance;
+    let runningTimer = null;
+    let refractoryMs = 120;
+    let lastPressAbs = -Infinity;
+    const autoSkipN = 3;              // excluir 3 primeros taps
+    const excludedSet = new Set();    // exclusiones manuales por índice bruto (1-based)
+
+    // Exportación:
+    let lastSummary = null;           // métricas agregadas
+    let lastDetail = null;            // estructuras detalladas
+
+    // --- Utilidades ---
+    function ensureAudioCtx(){
+      if (!audioCtx) {
+        // En Chrome ayuda especificar latencyHint
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+      }
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+    }
+
+    // Beep preciso: programado en tiempo del AudioContext con envolvente corta
+    function scheduleAccurateBeeps(intervalMs, durationMs, leadMs=60){
+      ensureAudioCtx();
+      const T = intervalMs / 1000;
+      const totalBeeps = Math.floor(durationMs / intervalMs) + 1;
+
+      // Base: empezar tras un pequeño lead para asegurar programación
+      const t0Ctx = audioCtx.currentTime + (leadMs/1000);
+
+      // Beeps teóricos en ms (para análisis) se basan en 0, T, 2T...
+      beepTimes = [];
+      for (let i=0; i<totalBeeps; i++){
+        const when = t0Ctx + i*T;
+        // Generar un beep "nítido" con ADSR muy corto
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = 880;
+        gain.gain.setValueAtTime(0, when);
+        // ataque rápido a ~0.12 en 5 ms
+        gain.gain.linearRampToValueAtTime(0.12, when + 0.005);
+        // caída a 0 en 45 ms
+        gain.gain.linearRampToValueAtTime(0.0, when + 0.050);
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        osc.start(when);
+        osc.stop(when + 0.060);
+
+        beepTimes.push(i * intervalMs);
+      }
+
+      return t0Ctx; // por si quisiéramos sincronizar con audioCtx, aunque usamos performance.now()
+    }
+
+    function mean(arr){ return arr.length ? arr.reduce((a,b)=>a+b,0)/arr.length : 0; }
+    function sd(arr){ if(arr.length<2) return 0; const m=mean(arr); return Math.sqrt(arr.reduce((s,x)=>s+(x-m)*(x-m),0)/arr.length); }
+    function hzFromMs(ms){ return ms>0 ? 1000/ms : 0; }
+    function bpmFromMs(ms){ return ms>0 ? 60000/ms : 0; }
+    function formatTS(){ const d=new Date(); const pad=n=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`; }
+    function downloadCSV(text, filename){
+      const blob = new Blob([text], {type:'text/csv;charset=utf-8;'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click();
+      setTimeout(()=>{ URL.revokeObjectURL(url); a.remove(); }, 0);
+    }
+
+    // --- Entradas / etiquetas freq ---
+    const intervalInput = document.getElementById('interval');
+    const durationInput = document.getElementById('duration');
+    const freqHzSpan = document.getElementById('freqHz');
+    const freqBpmSpan = document.getElementById('freqBpm');
+    const liveStatus = document.getElementById('liveStatus');
+
+    function refreshFreqLabels(){
+      const iv = parseFloat(intervalInput.value||0);
+      freqHzSpan.textContent = hzFromMs(iv).toFixed(2) + ' Hz';
+      freqBpmSpan.textContent = bpmFromMs(iv).toFixed(1) + ' BPM';
+    }
+    intervalInput.addEventListener('input', refreshFreqLabels);
+    intervalInput.addEventListener('change', refreshFreqLabels);
+    refreshFreqLabels();
+
+    // --- Exclusiones manuales ---
+    const excludeInput = document.getElementById('excludeInput');
+    document.getElementById('applyExclusions').addEventListener('click', ()=>{
+      excludedSet.clear();
+      const txt = excludeInput.value.trim();
+      if (txt){
+        txt.split(',').map(s=>s.trim()).forEach(tok=>{
+          const n = parseInt(tok,10);
+          if(!isNaN(n) && n>0) excludedSet.add(n);
+        });
+      }
+      rerenderIfPossible();
+    });
+    document.getElementById('clearExclusions').addEventListener('click', ()=>{
+      excludedSet.clear(); excludeInput.value='';
+      rerenderIfPossible();
+    });
+
+    // --- Captura teclado (keydown) ---
+    // Usamos capture=true y preventDefault() durante la prueba para evitar scroll/sonido del sistema en Chrome
+    window.addEventListener('keydown', (e) => {
+      const isSpace = (e.code === 'Space' || e.key === ' ');
+      if(!isSpace) return;
+      if(!startTime) return;           // solo bloqueamos por defecto durante la prueba
+      e.preventDefault();
+
+      if(e.repeat) return;
+      const now = performance.now();
+      if(now - lastPressAbs < 120) return;
+      lastPressAbs = now;
+      pressTimes.push({ t: now - startTime, rawIndex: pressTimes.length + 1 });
+    }, true);
+
+    // --- Programación de beeps (precisa) + control de inicio ---
+    document.getElementById('startBtn').addEventListener('click', async ()=>{
+      const T = parseFloat(intervalInput.value);
+      const D = parseFloat(durationInput.value)*1000;
+      if(!T || T<50){ alert('Intervalo inválido.'); return; }
+      if(!D || D<500){ alert('Duración demasiado corta.'); return; }
+
+      ensureAudioCtx();  // gesto de usuario: botón → OK para Chrome
+      if (audioCtx.state === 'suspended') await audioCtx.resume();
+
+      clearTimeout(runningTimer);
+      pressTimes = []; lastPressAbs = -Infinity;
+      document.getElementById('results').innerHTML = '';
+      lastSummary = null; lastDetail = null;
+      document.getElementById('exportSummaryBtn').disabled = true;
+      document.getElementById('exportDetailBtn').disabled = true;
+
+      // Programar beeps con WebAudio y arrancar cronómetro de alta resolución
+      scheduleAccurateBeeps(T, D);
+      startTime = performance.now();
+      liveStatus.textContent = 'Grabando…';
+
+      runningTimer = setTimeout(()=>{
+        liveStatus.textContent = '';
+        showResults(T);
+        startTime = null;
+      }, D + 120); // un pequeño margen
+    });
+
+    function filteredPresses(){
+      return pressTimes.filter((tap, idx)=> idx >= autoSkipN && !excludedSet.has(tap.rawIndex));
+    }
+
+    function showResults(inputInterval){
+      const taps = filteredPresses();
+
+      // 1) Sincronía: beep más cercano
+      const deltas = taps.map(tap=>{
+        let nearestIdx = 0, bestd = Infinity;
+        for(let i=0; i<beepTimes.length; i++){
+          const d = Math.abs(beepTimes[i] - tap.t);
+          if (d < bestd) { bestd = d; nearestIdx = i; }
+        }
+        return { idx: nearestIdx, diff: tap.t - beepTimes[nearestIdx], p: tap.t, rawIndex: tap.rawIndex };
+      });
+      const diffVals = deltas.map(d=>d.diff);
+      const meanDelta = mean(diffVals);
+      const sdDelta = sd(diffVals);
+
+      // 2) Intervalos entre taps SOLO si son consecutivos en crudo
+      const intervals = [];
+      const intervalPairs = [];
+      for(let i=1;i<taps.length;i++){
+        const prev = taps[i-1], curr = taps[i];
+        if (curr.rawIndex === prev.rawIndex + 1) {
+          intervals.push(curr.t - prev.t);
+          intervalPairs.push({from: prev.rawIndex, to: curr.rawIndex});
+        }
+      }
+      const meanInterval = mean(intervals);
+      const sdInterval = sd(intervals);
+      const cvInterval = meanInterval ? (sdInterval/meanInterval)*100 : 0;
+
+      // --- Guardar para exportación ---
+      const targetHz = hzFromMs(inputInterval), targetBpm = bpmFromMs(inputInterval);
+      const perfHz = hzFromMs(meanInterval), perfBpm = bpmFromMs(meanInterval);
+      lastSummary = {
+        targetIntervalMs: inputInterval,
+        targetHz, targetBpm,
+        meanInterval, sdInterval, cvInterval,
+        meanAsynchrony: meanDelta, sdAsynchrony: sdDelta,
+        tapsRaw: pressTimes.length,
+        tapsUsed: taps.length,
+        intervalsUsed: intervals.length,
+        durationSec: parseFloat(durationInput.value)
+      };
+      lastDetail = {
+        tapsRaw: [...pressTimes],
+        tapsUsed: taps,
+        deltas, // idx beep asignado, diff ms, tiempo tap, rawIndex
+        beepTimes: [...beepTimes],
+        intervals, intervalPairs,
+        excludedAuto: autoSkipN,
+        excludedManual: [...excludedSet]
+      };
+
+      // --- Resultados en pantalla ---
+      const resDiv = document.getElementById('results');
+      resDiv.innerHTML = `
+        <p><b>Objetivo</b>: Intervalo ${inputInterval.toFixed(0)} ms — <b>${targetHz.toFixed(2)} Hz</b> — <b>${targetBpm.toFixed(1)} BPM</b></p>
+        <p><b>Rendimiento</b> (excluidos 3 primeros y ${excludedSet.size} manuales):
+           Intervalo medio ${isFinite(meanInterval)?meanInterval.toFixed(1):'—'} ms — <b>${isFinite(perfHz)?perfHz.toFixed(2):'—'} Hz</b> — <b>${isFinite(perfBpm)?perfBpm.toFixed(1):'—'} BPM</b></p>
+        <p>Desv. estándar (intervalo): ${isFinite(sdInterval)?sdInterval.toFixed(1):'—'} ms • CV: ${isFinite(cvInterval)?cvInterval.toFixed(1):'—'}%</p>
+        <p>Sincronía (tap time − beep time): media ${isFinite(meanDelta)?meanDelta.toFixed(1):'—'} ms • SD ${isFinite(sdDelta)?sdDelta.toFixed(1):'—'} ms</p>
+        <p>Pulsaciones brutas: ${pressTimes.length} • Usadas: ${taps.length} • Interválicas válidas: ${intervals.length}</p>
+      `;
+
+      // Habilitar exportaciones
+      document.getElementById('exportSummaryBtn').disabled = false;
+      document.getElementById('exportDetailBtn').disabled = false;
+
+      // --- Gráfica 1: Intervalos ---
+      const intervalPts = intervals.map((v,i)=>({x:i+1, y:v}));
+      const targetLine = intervals.map((_,i)=>({x:i+1, y:inputInterval}));
+      if(intervalChartInstance) intervalChartInstance.destroy();
+      const ctxInt = document.getElementById('intervalChart').getContext('2d');
+      intervalChartInstance = new Chart(ctxInt, {
+        type:'line',
+        data:{ datasets:[
+          {label:'Intervalo entre taps (ms)', data:intervalPts, pointRadius:3, borderColor:'green', backgroundColor:'green', showLine:true},
+          {label:`Objetivo (${inputInterval} ms)`, data:targetLine, pointRadius:0, borderColor:'gray', showLine:true, borderDash:[6,6]}
+        ]},
+        options:{
+          responsive:true, parsing:false,
+          interaction:{ mode:'nearest', intersect:false },
+          scales:{ x:{ type:'linear', title:{display:true, text:'# de intervalo (taps crudos consecutivos)'} },
+                   y:{ type:'linear', title:{display:true, text:'Intervalo (ms)'} } },
+          plugins:{
+            tooltip:{ enabled:true,
+              callbacks:{ label:(ctx)=>{
+                if(ctx.dataset.label.startsWith('Objetivo')) return `Objetivo: ${ctx.parsed.y.toFixed(1)} ms`;
+                return `Intervalo #${ctx.dataIndex+1}: ${ctx.parsed.y.toFixed(1)} ms`;
+              }}},
+            zoom:{ zoom:{ wheel:{enabled:true}, pinch:{enabled:true}, mode:'xy' }, pan:{ enabled:true, mode:'xy' } },
+            legend:{ position:'top' }
+          }
+        }
+      });
+
+      // --- Gráfica 2: Línea temporal ---
+      const timelineBeeps = beepTimes.map(t => ({x:t, y:0}));
+      const timelineTaps  = taps.map(t => ({x:t.t, y:0}));
+      if(timelineChartInstance) timelineChartInstance.destroy();
+      const ctxTime = document.getElementById('timelineChart').getContext('2d');
+      timelineChartInstance = new Chart(ctxTime, {
+        type:'scatter',
+        data:{ datasets:[
+          {label:'Beep', data:timelineBeeps, pointRadius:5, backgroundColor:'blue', pointStyle:'triangle'},
+          {label:'Tap',  data:timelineTaps,  pointRadius:5, backgroundColor:'purple', pointStyle:'circle'}
+        ]},
+        options:{
+          responsive:true, parsing:false,
+          interaction:{ mode:'nearest', intersect:false },
+          scales:{ x:{ type:'linear', title:{display:true, text:'Tiempo (ms)'} },
+                   y:{ type:'linear', title:{display:true, text:'—'}, min:-1, max:1, ticks:{ display:false }, grid:{ display:false } } },
+          plugins:{
+            tooltip:{ enabled:true,
+              callbacks:{ label:(ctx)=>{
+                const who = ctx.dataset.label;
+                return `${who} · t=${ctx.parsed.x.toFixed(1)} ms`;
+              }}},
+            zoom:{ zoom:{ wheel:{enabled:true}, pinch:{enabled:true}, mode:'x' }, pan:{ enabled:true, mode:'x' } },
+            legend:{ position:'top' }
+          }
+        }
+      });
+
+      // --- Gráfica 3: Sincronía ---
+      const syncBeepPts = beepTimes.map((_,i)=>({x:i, y:0}));
+      const tapPts = deltas.map(d => ({ x: d.idx, y: d.diff }));
+      if(syncChartInstance) syncChartInstance.destroy();
+      const ctxSync = document.getElementById('syncChart').getContext('2d');
+      syncChartInstance = new Chart(ctxSync, {
+        type:'scatter',
+        data:{ datasets:[
+          {label:'Beep (y=0)', data:syncBeepPts, pointRadius:4, backgroundColor:'blue'},
+          {label:'Tap (asynchrony ms)', data:tapPts, pointRadius:5, backgroundColor:'purple'}
+        ]},
+        options:{
+          responsive:true, parsing:false,
+          interaction:{ mode:'nearest', intersect:false },
+          scales:{ x:{ type:'linear', title:{display:true, text:'Número de beep (más cercano)'} },
+                   y:{ type:'linear', title:{display:true, text:'Tap − Beep (ms)'},
+                       suggestedMin:-inputInterval, suggestedMax: inputInterval } },
+          plugins:{
+            tooltip:{ enabled:true,
+              callbacks:{ label:(ctx)=>{
+                if(ctx.dataset.label.startsWith('Beep')){
+                  return `Beep #${ctx.parsed.x} · 0.0 ms`;
+                } else {
+                  return `Beep #${ctx.parsed.x} · Δ=${ctx.parsed.y.toFixed(1)} ms`;
+                }
+              }}},
+            zoom:{ zoom:{ wheel:{enabled:true}, pinch:{enabled:true}, mode:'xy' }, pan:{ enabled:true, mode:'xy' } },
+            legend:{ position:'top' }
+          }
+        }
+      });
+    }
+
+    function rerenderIfPossible(){
+      if(beepTimes.length && pressTimes.length){
+        showResults(parseFloat(intervalInput.value));
+      }
+    }
+
+    // Controles de zoom/ejes
+    document.getElementById('resetZoomBtn').addEventListener('click', ()=>{ if(syncChartInstance) syncChartInstance.resetZoom(); });
+    document.getElementById('resetZoomBtn2').addEventListener('click', ()=>{ if(intervalChartInstance) intervalChartInstance.resetZoom(); });
+    document.getElementById('resetZoomBtn3').addEventListener('click', ()=>{ if(timelineChartInstance) timelineChartInstance.resetZoom(); });
+
+    document.getElementById('setAxesBtn').addEventListener('click', ()=>{
+      if(!syncChartInstance) return;
+      const sx = syncChartInstance.options.scales.x, sy = syncChartInstance.options.scales.y;
+      const xmin = parseFloat(document.getElementById('xmin').value);
+      const xmax = parseFloat(document.getElementById('xmax').value);
+      const ymin = parseFloat(document.getElementById('ymin').value);
+      const ymax = parseFloat(document.getElementById('ymax').value);
+      sx.min = isNaN(xmin)?undefined:xmin; sx.max = isNaN(xmax)?undefined:xmax;
+      sy.min = isNaN(ymin)?undefined:ymin; sy.max = isNaN(ymax)?undefined:ymax;
+      syncChartInstance.update();
+    });
+
+    document.getElementById('setAxesBtn2').addEventListener('click', ()=>{
+      if(!intervalChartInstance) return;
+      const sx = intervalChartInstance.options.scales.x, sy = intervalChartInstance.options.scales.y;
+      const xmin = parseFloat(document.getElementById('xmin2').value);
+      const xmax = parseFloat(document.getElementById('xmax2').value);
+      const ymin = parseFloat(document.getElementById('ymin2').value);
+      const ymax = parseFloat(document.getElementById('ymax2').value);
+      sx.min = isNaN(xmin)?undefined:xmin; sx.max = isNaN(xmax)?undefined:xmax;
+      sy.min = isNaN(ymin)?undefined:ymin; sy.max = isNaN(ymax)?undefined:ymax;
+      intervalChartInstance.update();
+    });
+
+    document.getElementById('setAxesBtn3').addEventListener('click', ()=>{
+      if(!timelineChartInstance) return;
+      const sx = timelineChartInstance.options.scales.x, sy = timelineChartInstance.options.scales.y;
+      const xmin = parseFloat(document.getElementById('xmin3').value);
+      const xmax = parseFloat(document.getElementById('xmax3').value);
+      const ymin = parseFloat(document.getElementById('ymin3').value);
+      const ymax = parseFloat(document.getElementById('ymax3').value);
+      sx.min = isNaN(xmin)?undefined:xmin; sx.max = isNaN(xmax)?undefined:xmax;
+      sy.min = isNaN(ymin)?-1:ymin;       sy.max = isNaN(ymax)? 1:ymax;
+      timelineChartInstance.update();
+    });
+
+    // --- Exportación CSV ---
+    document.getElementById('exportSummaryBtn').addEventListener('click', ()=>{
+      if(!lastSummary) return;
+      const s = lastSummary;
+      const headers = [
+        'timestamp','duration_s',
+        'target_interval_ms','target_hz','target_bpm',
+        'mean_interval_ms','sd_interval_ms','cv_interval_pct',
+        'mean_asynchrony_ms','sd_asynchrony_ms',
+        'taps_raw','taps_used','intervals_used'
+      ];
+      const row = [
+        formatTS(), s.durationSec,
+        s.targetIntervalMs, s.targetHz.toFixed(4), s.targetBpm.toFixed(2),
+        isFinite(s.meanInterval)?s.meanInterval.toFixed(3):'',
+        isFinite(s.sdInterval)?s.sdInterval.toFixed(3):'',
+        isFinite(s.cvInterval)?s.cvInterval.toFixed(3):'',
+        isFinite(s.meanAsynchrony)?s.meanAsynchrony.toFixed(3):'',
+        isFinite(s.sdAsynchrony)?s.sdAsynchrony.toFixed(3):'',
+        s.tapsRaw, s.tapsUsed, s.intervalsUsed
+      ];
+      const csv = headers.join(',') + '\n' + row.join(',') + '\n';
+      const fname = `resumen_${s.targetIntervalMs}ms_${formatTS()}.csv`;
+      downloadCSV(csv, fname);
+    });
+
+    document.getElementById('exportDetailBtn').addEventListener('click', ()=>{
+      if(!lastDetail || !lastSummary) return;
+      const s = lastSummary;
+      const d = lastDetail;
+
+      // Sección 1: Taps usados
+      let csv = `# Detalle de taps usados (tras exclusiones)\n`;
+      csv += ['tap_raw_index','tap_time_ms','nearest_beep_index','nearest_beep_time_ms','delta_ms'].join(',') + '\n';
+      d.deltas.forEach(e=>{
+        const line = [e.rawIndex, e.p.toFixed(3), e.idx, d.beepTimes[e.idx].toFixed(3), e.diff.toFixed(3)].join(',');
+        csv += line + '\n';
+      });
+
+      // Sección 2: Intervalos válidos
+      csv += `\n# Intervalos válidos (taps consecutivos en crudo)\n`;
+      csv += ['interval_number','from_tap_raw','to_tap_raw','interval_ms'].join(',') + '\n';
+      d.intervals.forEach((val, i)=>{
+        const pair = d.intervalPairs[i];
+        csv += [i+1, pair.from, pair.to, val.toFixed(3)].join(',') + '\n';
+      });
+
+      // Sección 3: Beeps teóricos
+      csv += `\n# Beeps teóricos (ms)\nindex,time_ms\n`;
+      d.beepTimes.forEach((t,i)=>{ csv += [i, t.toFixed(3)].join(',') + '\n'; });
+
+      // Sección 4: Resumen
+      csv += `\n# Resumen de la prueba\n`;
+      const headers = [
+        'timestamp','duration_s',
+        'target_interval_ms','target_hz','target_bpm',
+        'mean_interval_ms','sd_interval_ms','cv_interval_pct',
+        'mean_asynchrony_ms','sd_asynchrony_ms',
+        'taps_raw','taps_used','intervals_used',
+        'excluded_auto_first','excluded_manual_indices'
+      ];
+      const row = [
+        formatTS(), s.durationSec,
+        s.targetIntervalMs, s.targetHz.toFixed(4), s.targetBpm.toFixed(2),
+        isFinite(s.meanInterval)?s.meanInterval.toFixed(3):'',
+        isFinite(s.sdInterval)?s.sdInterval.toFixed(3):'',
+        isFinite(s.cvInterval)?s.cvInterval.toFixed(3):'',
+        isFinite(s.meanAsynchrony)?s.meanAsynchrony.toFixed(3):'',
+        isFinite(s.sdAsynchrony)?s.sdAsynchrony.toFixed(3):'',
+        s.tapsRaw, s.tapsUsed, s.intervalsUsed,
+        d.excludedAuto, `"${d.excludedManual.join(' ')}"`
+      ];
+      csv += headers.join(',') + '\n' + row.join(',') + '\n';
+
+      const fname = `detalle_${s.targetIntervalMs}ms_${formatTS()}.csv`;
+      downloadCSV(csv, fname);
+    });
+  </script>
+</body>
+</html>
